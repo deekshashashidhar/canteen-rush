@@ -16,6 +16,16 @@ public class FoodItem extends MenuItem {
     }
 
     @Override
+    public boolean allowsExtraCheese() {
+        return true;
+    }
+
+    @Override
+    public boolean isVegetarianFriendly() {
+        return vegetarian;
+    }
+
+    @Override
     public String getCategory() {
         return "Food";
     }

@@ -16,6 +16,11 @@ public class BeverageItem extends MenuItem {
     }
 
     @Override
+    public boolean allowsLargeSize() {
+        return true;
+    }
+
+    @Override
     public String getCategory() {
         return "Beverage";
     }

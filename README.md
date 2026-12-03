@@ -24,8 +24,9 @@ A modular, multithreaded campus canteen order and kitchen simulator built **100%
 ## Key Features
 
 - **Categorized & Sorted Menu:** Concrete subclasses (`FoodItem`, `BeverageItem`, `DessertItem`) extend abstract `MenuItem` and implement `Preparable` and `Comparable<MenuItem>`, sorted automatically by category with live stock counts and prep-station notes.
-- **Dynamic Add-On Customization (Decorator Pattern):** Wrap any selected menu item dynamically with `ExtraCheeseDecorator` (+AED 3.00) and/or `LargeSizeDecorator` (+AED 4.00) at runtime.
-- **Multithreaded Kitchen Simulation:** Three concurrent daemon cook threads (`Cook 1`, `Cook 2`, `Cook 3`) pull orders FIFO from a shared `LinkedBlockingQueue<Order>`, moving each order through `PLACED -> PREPARING -> READY` based on the longest item preparation time.
+- **Dynamic Add-On Customization (Decorator Pattern):** Wrap menu items at runtime with `ExtraCheeseDecorator` (+AED 3.00, food only) and/or `LargeSizeDecorator` (+AED 4.00, drinks only). Each `MenuItem` subclass declares which add-ons apply, so nonsense combinations such as cheese on iced tea are rejected.
+- **Multithreaded Kitchen Simulation:** Three concurrent daemon cook threads (`Cook 1`, `Cook 2`, `Cook 3`) pull orders FIFO from a shared `LinkedBlockingQueue<Order>`, moving each order through `PLACED -> PREPARING -> READY -> COLLECTED` (or `PLACED -> CANCELLED`) based on the longest item preparation time. Ready orders nobody collects are cleared after 2 minutes by a scheduled housekeeping thread.
+- **Combo Deal & Payment Choice:** Every Food + Beverage pair in an order earns AED 3.00 off (`ComboDeal`), and customers pick how they will pay at pickup (`PaymentMethod`: cash, card or campus wallet). Both appear on the receipt.
 - **Rush Hour & Restock Controls:** Trigger a 10-order randomized burst to stress-test synchronization and concurrency, or reset all menu inventory to default levels in one click.
 - **Custom Checked Exception Handling:** Domain exceptions (`CanteenException`, `InvalidOrderException`, `OutOfStockException`) enforce input preconditions and protect the `stock >= 0` class invariant atomically.
 - **Persistent File Handling (`java.io`):**
@@ -34,7 +35,11 @@ A modular, multithreaded campus canteen order and kitchen simulator built **100%
   - Exports formatted itemized customer receipts to `data/receipts/receipt_<id>.txt`.
 - **Dual Interface (100% Pure Java):**
   - **Desktop GUI (`canteen.ui.CanteenRushApp`):** 3-column Java Swing interface with live Observer updates and receipt popups.
-  - **Live Web App (`canteen.web.CanteenWebServer`):** Built strictly with JDK's `com.sun.net.httpserver.HttpServer`, HTML forms, and an auto-refreshing pure-HTML kitchen board iframe (zero JavaScript).
+  - **Live Web App (`canteen.web.CanteenWebServer`):** Built strictly with JDK's `com.sun.net.httpserver.HttpServer`, HTML forms, and auto-refreshing pure-HTML iframes (zero JavaScript):
+    - **Customer page (`/`):** order several items at once with a quantity per item, per-item add-ons, veg / non-veg tags and a vegetarian filter, low-stock and sold-out labels, a cart with − / + / Remove per row, combo discount, name validation and payment choice.
+    - **My orders (`/my-orders`):** each browser sees its own orders with queue position, estimated wait (replays the FIFO queue against the cooks' workload), cooking progress, *Cancel* while still queued (stock is returned), *I've collected it*, and a receipt download.
+    - **Pickup board (`/board`):** order numbers and first names only, with cooking progress.
+    - **Staff page (`/staff`):** restock, rush-hour simulation, stock table, best sellers, average wait, order history CSV download, and a full kitchen board with *Mark collected*. Set the `STAFF_PIN` environment variable to require a PIN; without it the page runs in open demo mode.
 
 ---
 
@@ -78,8 +83,10 @@ canteen-rush/
     │   ├── AddOnDecorator.java          # Abstract Decorator
     │   ├── ExtraCheeseDecorator.java    # Concrete Decorator (+AED 3.00)
     │   ├── LargeSizeDecorator.java      # Concrete Decorator (+AED 4.00)
-    │   ├── OrderStatus.java             # Enum state machine (PLACED/PREPARING/READY)
-    │   └── Order.java                   # Order aggregate with defensive list copy
+    │   ├── OrderStatus.java             # Enum state machine (PLACED/PREPARING/READY/COLLECTED/CANCELLED)
+    │   ├── PaymentMethod.java           # Enum: cash, card, campus wallet
+    │   ├── ComboDeal.java               # Food + Beverage combo discount rule
+    │   └── Order.java                   # Order aggregate with defensive list copy, timings, totals
     ├── service/
     │   ├── OrderListener.java           # Custom Observer interface
     │   ├── FileStorageManager.java      # CSV & receipt File I/O persistence
@@ -128,6 +135,8 @@ java -cp out canteen.web.CanteenWebServer
 PORT=8080 java -cp out canteen.web.CanteenWebServer
 # Open http://localhost:8080
 ```
+
+To protect the staff page (`/staff`), also set `STAFF_PIN` (for example `$env:STAFF_PIN = "4321"` in PowerShell or `STAFF_PIN=4321` on macOS / Linux). On Vercel, add it as an environment variable in the project settings.
 
 ---
 
