@@ -1,12 +1,62 @@
-# Canteen Rush — Campus Canteen Order & Kitchen Simulator
+# Canteen Rush
 
-> **Live Web Demo (100% Pure Java on Vercel):** **https://canteen-rush-mocha.vercel.app**
+**A campus canteen ordering system with a simulated kitchen, written entirely in Java.**
 
-A modular, multithreaded campus canteen order and kitchen simulator built **100% in Java (JDK 21)** with **zero JavaScript** and **zero external JAR dependencies**. Ships with both a **Java Swing desktop GUI** for local demos and a **pure-Java HTTP web server** (`com.sun.net.httpserver.HttpServer`) deployed as an OCI container on Vercel.
+Students order food from a web page and see how many minutes their order will take. Three cook threads work through the queue, and canteen staff confirm each order when it is packed, which tells the student to come and collect it.
+
+**Live demo:** https://canteen-rush-nine.vercel.app &nbsp;·&nbsp; **Team repository:** [Rifvik/canteen-rush](https://github.com/Rifvik/canteen-rush)
+
+- 100% Java (JDK 21): no JavaScript, no frameworks, no external JARs
+- Two front ends on one kitchen: a **web app** (JDK `HttpServer`) and a **Swing desktop app**
+- Object-oriented programming course project, BITS Pilani Dubai Campus
 
 ---
 
-## Course & Team Details
+## How an order works
+
+1. **Order.** The student picks dishes, quantities and add-ons, enters a name and chooses how to pay at pickup. Before ordering, the cart shows *"If you order now: ready in about N min"*.
+2. **Wait in the queue.** *My orders* shows how many orders are ahead and the estimated wait. The order can still be cancelled at this stage, and its stock goes back on the menu.
+3. **Cooking.** The first free cook (of three) takes the order and cooks it for as long as its slowest dish takes. When that time is up the cook moves to the next order, and staff see the order highlighted on their board.
+4. **Ready for pickup.** Staff press **Ready for pickup** when the order is packed. Only then does the student's page say **"Collect your order!"**, and the pickup board shows the order number.
+5. **Collected.** The student presses *I've collected it* and can download a receipt. Ready orders that nobody collects are cleared after 15 minutes.
+
+### How the wait is estimated
+
+The estimate replays the queue against the three cooks: each order ahead goes to whichever cook is free first and takes as long as its slowest dish. The result depends on **how many orders are ahead** and **what was ordered**, and is shown rounded up to whole minutes. For example, a burger and an iced tea in an empty kitchen shows "about 8 min", because the burger takes 8 minutes and the tea is made alongside it.
+
+---
+
+## Menu
+
+| Item | Type | Price (AED) | Prep time | Add-ons |
+| --- | --- | --- | --- | --- |
+| Chicken Burger | Food · non-veg | 18.00 | 8 min | Extra cheese +3.00 |
+| Veg Burger | Food · veg | 15.00 | 7 min | Extra cheese +3.00 |
+| Paneer Wrap | Food · veg | 16.00 | 6 min | Extra cheese +3.00 |
+| Iced Tea | Beverage | 8.00 | 2 min | Large +4.00 |
+| Mango Smoothie | Beverage | 12.00 | 3 min | Large +4.00 |
+| Chocolate Brownie | Dessert | 10.00 | 3 min | – |
+
+**Combo deal:** every Food + Beverage pair in an order takes AED 3.00 off. Payment is cash, card or campus wallet, paid at pickup.
+
+---
+
+## Pages of the web app
+
+| Page | Who uses it | What it does |
+| --- | --- | --- |
+| `/` | Students | Menu with veg filter, stock labels and prep times; cart with quantities, combo discount and the wait estimate before ordering |
+| `/my-orders` | Students | Each browser's own orders: orders ahead, minutes left, cancel, "Collect your order!", receipt download |
+| `/board` | Pickup screen | Order numbers and first names only, with minutes left and orders ready to collect |
+| `/staff` | Canteen staff | Kitchen board with **Ready for pickup** and **Mark collected**, stock table, restock, rush-hour test, best sellers, average wait, order history CSV |
+
+The staff page is open in demo mode. Set the `STAFF_PIN` environment variable to require a PIN.
+
+The **desktop app** (`canteen.ui.CanteenRushApp`) runs the same kitchen in a three-column Swing window, with a *Mark selected order ready* button for staff.
+
+---
+
+## Course & Team
 
 - **Institution:** Birla Institute of Technology & Science, Pilani — Dubai Campus
 - **Course:** CSF213 / ECOM F213 / MAC F212 — Object Oriented Programming (First Semester 2026–27)
@@ -21,150 +71,86 @@ A modular, multithreaded campus canteen order and kitchen simulator built **100%
 
 ---
 
-## Key Features
+## OOP concepts and design patterns
 
-- **Categorized & Sorted Menu:** Concrete subclasses (`FoodItem`, `BeverageItem`, `DessertItem`) extend abstract `MenuItem` and implement `Preparable` and `Comparable<MenuItem>`, sorted automatically by category with live stock counts and prep-station notes.
-- **Dynamic Add-On Customization (Decorator Pattern):** Wrap menu items at runtime with `ExtraCheeseDecorator` (+AED 3.00, food only) and/or `LargeSizeDecorator` (+AED 4.00, drinks only). Each `MenuItem` subclass declares which add-ons apply, so nonsense combinations such as cheese on iced tea are rejected.
-- **Multithreaded Kitchen Simulation:** Three concurrent daemon cook threads (`Cook 1`, `Cook 2`, `Cook 3`) pull orders FIFO from a shared `LinkedBlockingQueue<Order>` and cook each one for its slowest dish's prep time (realistic minutes, e.g. 8 min for a burger, 2 min for iced tea). Orders move through `PLACED -> PREPARING -> READY -> COLLECTED` (or `PLACED -> CANCELLED`).
-- **Staff-confirmed pickup:** an order only becomes `READY` when staff press **Ready for pickup** on the kitchen board (or *Mark selected order ready* in the desktop app). When the cooking time runs out the cook moves on and the order is flagged for staff; the customer sees "Almost ready" until staff confirm, then "Collect your order!". Pressing Ready early frees the cook straight away. Ready orders nobody collects are cleared after 15 minutes by a scheduled housekeeping thread.
-- **Wait prediction in minutes:** the estimate replays the FIFO queue against the three cooks (each order goes to the cook who is free first and takes as long as its slowest dish), so it depends on how many orders are ahead and what was ordered. Customers see it before ordering ("If you order now: ready in about N min") and afterwards with the number of orders ahead of them.
-- **Combo Deal & Payment Choice:** Every Food + Beverage pair in an order earns AED 3.00 off (`ComboDeal`), and customers pick how they will pay at pickup (`PaymentMethod`: cash, card or campus wallet). Both appear on the receipt.
-- **Rush Hour & Restock Controls:** Trigger a 10-order randomized burst to stress-test synchronization and concurrency, or reset all menu inventory to default levels in one click.
-- **Custom Checked Exception Handling:** Domain exceptions (`CanteenException`, `InvalidOrderException`, `OutOfStockException`) enforce input preconditions and protect the `stock >= 0` class invariant atomically.
-- **Persistent File Handling (`java.io`):**
-  - Appends completed orders to `data/order_history.csv` and reloads historical orders, next Order ID, and cumulative sales on startup.
-  - Persists and restores live menu stock via `data/inventory.csv`.
-  - Exports formatted itemized customer receipts to `data/receipts/receipt_<id>.txt`.
-- **Dual Interface (100% Pure Java):**
-  - **Desktop GUI (`canteen.ui.CanteenRushApp`):** 3-column Java Swing interface with live Observer updates and receipt popups.
-  - **Live Web App (`canteen.web.CanteenWebServer`):** Built strictly with JDK's `com.sun.net.httpserver.HttpServer`, HTML forms, and auto-refreshing pure-HTML iframes (zero JavaScript):
-    - **Customer page (`/`):** order several items at once with a quantity per item, per-item add-ons, veg / non-veg tags and a vegetarian filter, low-stock and sold-out labels, a cart with − / + / Remove per row, combo discount, name validation and payment choice.
-    - **My orders (`/my-orders`):** each browser sees its own orders with how many orders are ahead, the estimated wait in minutes, *Cancel* while still queued (stock is returned), "Collect your order!" once staff mark it ready, *I've collected it*, and a receipt download.
-    - **Pickup board (`/board`):** order numbers and first names only, with minutes left.
-    - **Staff page (`/staff`):** restock, rush-hour simulation, stock table, best sellers, average wait, order history CSV download, and a full kitchen board with *Ready for pickup* and *Mark collected*. Set the `STAFF_PIN` environment variable to require a PIN; without it the page runs in open demo mode.
-
----
-
-## OOP Concepts & Design Patterns Mapped
-
-| Concept / Pattern | Implementation in Canteen Rush |
+| Concept / Pattern | Where it is used |
 | --- | --- |
-| **Abstraction & Inheritance** | Abstract `MenuItem` extended by `FoodItem`, `BeverageItem`, `DessertItem`; `CanteenRushFrame extends JFrame`; `InvalidOrderException` & `OutOfStockException` extend `CanteenException`. |
-| **Interfaces & Polymorphism** | `Preparable`, `Comparable<MenuItem>`, `Orderable`, `OrderListener`, `Runnable`, plus Swing listeners (`ActionListener`, `ListSelectionListener`, `ChangeListener`). |
-| **Decorator Pattern** | Custom `Orderable` / `AddOnDecorator` (`ExtraCheeseDecorator`, `LargeSizeDecorator`) for meal add-ons; Swing `JScrollPane` and `CompoundBorder` for GUI decoration. |
-| **Observer Pattern** | Custom `OrderListener` notified by `KitchenManager` (marshaled onto the Swing EDT via `SwingUtilities.invokeLater`); Swing Delegation Event Model & `DefaultListModel`. |
-| **Composite Pattern** | Nested Swing `JPanel` containers composing leaf components (`JLabel`, `JButton`, `JCheckBox`, `JTextField`). |
-| **Strategy Pattern** | Interchangeable Swing Layout Managers (`BorderLayout`, `GridLayout`, `BoxLayout`, `FlowLayout`) and custom `ListCellRenderer`s. |
-| **Exception Handling** | Custom checked exception hierarchy (`try-catch` in UI/web handlers), `InterruptedException` in `CookWorker`, and `try-with-resources` `IOException` handling in `FileStorageManager`. |
-| **Multithreading & Synchronization** | 3 daemon `CookWorker` threads, FIFO `BlockingQueue`, `synchronized (inventoryLock)`, `volatile` fields, `AtomicInteger`, and `CopyOnWriteArrayList`. |
-| **Defensive Copying** | `Order` stores `Collections.unmodifiableList(new ArrayList<>(items))` so clearing the cart never mutates submitted orders. |
-| **File Handling (`java.io`)** | `BufferedReader`, `BufferedWriter`, `FileReader`, `FileWriter`, and `File` managing CSV logs, inventory snapshots, and `.txt` receipts. |
+| **Abstraction & Inheritance** | Abstract `MenuItem` extended by `FoodItem`, `BeverageItem`, `DessertItem`; `InvalidOrderException` and `OutOfStockException` extend `CanteenException`; `CanteenRushFrame extends JFrame`. |
+| **Interfaces & Polymorphism** | `Preparable`, `Comparable<MenuItem>`, `Orderable`, `OrderListener`, `Runnable`, plus Swing listeners. |
+| **Decorator Pattern** | `Orderable` / `AddOnDecorator` with `ExtraCheeseDecorator` and `LargeSizeDecorator`. Each item type declares which add-ons apply, so cheese on iced tea is rejected. |
+| **Observer Pattern** | `KitchenManager` notifies `OrderListener`s on every status change (moved onto the Swing EDT with `SwingUtilities.invokeLater`). |
+| **Enum State Machine** | `OrderStatus`: `PLACED → PREPARING → READY → COLLECTED`, or `PLACED → CANCELLED`. |
+| **Multithreading & Synchronization** | Three daemon `CookWorker` threads on a FIFO `LinkedBlockingQueue`; `synchronized` stock updates; `wait` / `notifyAll` so the staff *Ready* press frees the cook; `volatile`, `AtomicInteger`, `CopyOnWriteArrayList`; a scheduled thread for the 15-minute clean-up. |
+| **Exception Handling** | Custom checked exceptions guard input and keep `stock >= 0`; `InterruptedException` in the cooks; `try-with-resources` for file I/O. |
+| **Defensive Copying** | `Order` keeps `Collections.unmodifiableList(new ArrayList<>(items))`, so clearing the cart never changes a placed order. |
+| **File Handling (`java.io`)** | `FileStorageManager` writes `data/order_history.csv` and `data/inventory.csv`, reloads them on start-up, and exports receipts to `data/receipts/`. |
 
 ---
 
-## Project Structure
+## Project structure
 
 ```text
 canteen-rush/
-├── Dockerfile.vercel                 # Multi-stage Java 21 OCI container for Vercel
-├── .vercelignore
+├── Dockerfile.vercel                   # Builds and runs the web app on Vercel
 ├── README.md
-└── src/canteen/
-    ├── exception/
-    │   ├── CanteenException.java        # Base checked domain exception
-    │   ├── InvalidOrderException.java   # Validation precondition violation
-    │   └── OutOfStockException.java     # Inventory invariant violation
-    ├── model/
-    │   ├── Preparable.java              # Interface for kitchen items
-    │   ├── MenuItem.java                # Abstract base class (Preparable, Comparable)
-    │   ├── FoodItem.java                # Concrete subclass (Food)
-    │   ├── BeverageItem.java            # Concrete subclass (Beverage)
-    │   ├── DessertItem.java             # Concrete subclass (Dessert)
-    │   ├── Orderable.java               # Decorator Component interface
-    │   ├── BaseOrderLine.java           # Decorator Concrete Component
-    │   ├── AddOnDecorator.java          # Abstract Decorator
-    │   ├── ExtraCheeseDecorator.java    # Concrete Decorator (+AED 3.00)
-    │   ├── LargeSizeDecorator.java      # Concrete Decorator (+AED 4.00)
-    │   ├── OrderStatus.java             # Enum state machine (PLACED/PREPARING/READY/COLLECTED/CANCELLED)
-    │   ├── PaymentMethod.java           # Enum: cash, card, campus wallet
-    │   ├── ComboDeal.java               # Food + Beverage combo discount rule
-    │   └── Order.java                   # Order aggregate with defensive list copy, timings, totals
-    ├── service/
-    │   ├── OrderListener.java           # Custom Observer interface
-    │   ├── FileStorageManager.java      # CSV & receipt File I/O persistence
-    │   └── KitchenManager.java          # 3 cook threads, BlockingQueue, sync, Subject
-    ├── ui/
-    │   ├── CanteenRushFrame.java        # Swing JFrame GUI
-    │   └── CanteenRushApp.java          # Desktop Swing entry point
-    └── web/
-        └── CanteenWebServer.java        # 100% Pure Java HTTP server (Vercel web app)
-test/canteen/
-    └── CanteenRushTests.java            # 40 automated tests (model, kitchen threads, web app), no external JARs
+├── src/canteen/
+│   ├── exception/                      # CanteenException, InvalidOrderException, OutOfStockException
+│   ├── model/
+│   │   ├── MenuItem.java               # Abstract menu item (Preparable, Comparable)
+│   │   ├── FoodItem / BeverageItem / DessertItem.java
+│   │   ├── Orderable, BaseOrderLine, AddOnDecorator.java
+│   │   ├── ExtraCheeseDecorator, LargeSizeDecorator.java
+│   │   ├── Order.java                  # Items, totals, timings, status
+│   │   ├── OrderStatus.java            # PLACED / PREPARING / READY / COLLECTED / CANCELLED
+│   │   ├── ComboDeal.java, PaymentMethod.java
+│   ├── service/
+│   │   ├── KitchenManager.java         # Cook threads, queue, stock, wait estimates, Ready step
+│   │   ├── FileStorageManager.java     # CSV history, inventory and receipts
+│   │   └── OrderListener.java          # Observer interface
+│   ├── ui/                             # Swing desktop app (CanteenRushApp, CanteenRushFrame)
+│   └── web/CanteenWebServer.java       # Web app on the JDK's built-in HTTP server
+└── test/canteen/CanteenRushTests.java  # 40 automated tests, plain Java
 ```
 
 ---
 
-## Requirements
+## Running it locally
 
-- **JDK 17+** (tested on **JDK 21**)
+Needs **JDK 17 or newer** (tested on JDK 21).
 
-## How to Compile & Run Locally
-
-### 1. Desktop Java Swing GUI (Recommended for Local Demo)
-
-**Windows PowerShell:**
+**Compile** (Windows PowerShell):
 ```powershell
 $files = Get-ChildItem -Recurse -Filter *.java src | ForEach-Object { $_.FullName }
-javac -d out $files
-java -cp out canteen.ui.CanteenRushApp
+javac -encoding UTF-8 -d out $files
 ```
+macOS / Linux: `javac -encoding UTF-8 -d out $(find src -name "*.java")`
 
-**macOS / Linux:**
-```bash
-javac -d out $(find src -name "*.java")
-java -cp out canteen.ui.CanteenRushApp
-```
-
-### 2. Pure-Java Web Server Locally
-
-**Windows PowerShell:**
+**Web app** — then open http://localhost:8080:
 ```powershell
 $env:PORT = "8080"
 java -cp out canteen.web.CanteenWebServer
-# Open http://localhost:8080
+```
+macOS / Linux: `PORT=8080 java -cp out canteen.web.CanteenWebServer`
+
+**Desktop app:**
+```powershell
+java -cp out canteen.ui.CanteenRushApp
 ```
 
-**macOS / Linux:**
-```bash
-PORT=8080 java -cp out canteen.web.CanteenWebServer
-# Open http://localhost:8080
-```
-
-To protect the staff page (`/staff`), also set `STAFF_PIN` (for example `$env:STAFF_PIN = "4321"` in PowerShell or `STAFF_PIN=4321` on macOS / Linux). On Vercel, add it as an environment variable in the project settings.
-
-### 3. Automated Tests
-
-The tests use plain Java (no JUnit), so they need nothing beyond the JDK. They cover prices, combos, stock safety under 30 concurrent customers, the cook threads, the staff *Ready* step, the minute estimates, persistence across restarts, and the web app end to end (sessions, staff PIN, receipts, redirects, input validation).
-
-**Windows PowerShell:**
+**Tests** — no JUnit needed; they finish in under 10 seconds and exit with status 1 if any fail:
 ```powershell
 $files = Get-ChildItem -Recurse -Filter *.java src, test | ForEach-Object { $_.FullName }
 javac -encoding UTF-8 -d out $files
 java -cp out canteen.CanteenRushTests
 ```
+macOS / Linux: `javac -encoding UTF-8 -d out $(find src test -name "*.java") && java -cp out canteen.CanteenRushTests`
 
-**macOS / Linux:**
-```bash
-javac -encoding UTF-8 -d out $(find src test -name "*.java")
-java -cp out canteen.CanteenRushTests
-```
-
-The run takes under 10 seconds and exits with status 1 if any test fails. The Vercel container only compiles `src/`, so tests are not shipped.
+They cover prices and combos, stock safety with 30 customers ordering at once, the cook threads, the staff *Ready* step, the minute estimates, saving and reloading data, and the web app end to end (sessions, staff PIN, receipts, input checks).
 
 ---
 
-## Live Deployment (Vercel Container)
+## Deployment
 
-- **Production URL:** https://canteen-rush-mocha.vercel.app
-- **Container Configuration:** Deployed via [`Dockerfile.vercel`](Dockerfile.vercel) using `eclipse-temurin:21-jdk-alpine` (build) and `eclipse-temurin:21-jre-alpine` (runtime), listening on `$PORT` (default `80`).
-- **Note on Cloud Persistence:** On Vercel's serverless container runtime, instances scale to zero after inactivity, so `/tmp/canteen-data` resets on cold starts; running locally persists `data/order_history.csv`, `data/inventory.csv`, and `data/receipts/` permanently on disk.
+The live demo runs on Vercel as a container built from [`Dockerfile.vercel`](Dockerfile.vercel): it compiles `src/` with `eclipse-temurin:21-jdk-alpine` and runs on `eclipse-temurin:21-jre-alpine`, listening on `$PORT`. Every push to `main` deploys automatically.
+
+Vercel stops idle containers, so the demo's data (kept in `/tmp/canteen-data`) resets after a while. Run it locally to keep order history, stock and receipts in `data/`.
