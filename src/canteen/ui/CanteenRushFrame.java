@@ -43,6 +43,7 @@ public class CanteenRushFrame extends JFrame implements OrderListener {
     private final DefaultListModel<String> placedModel = new DefaultListModel<>();
     private final DefaultListModel<String> preparingModel = new DefaultListModel<>();
     private final DefaultListModel<String> readyModel = new DefaultListModel<>();
+    private final JList<String> preparingList = new JList<>(preparingModel);
     private final JTextArea historyArea = new JTextArea(6, 24);
     private final JLabel statusBarLabel = new JLabel();
 
@@ -134,7 +135,7 @@ public class CanteenRushFrame extends JFrame implements OrderListener {
             JLabel label = new JLabel("<html><b>" + item.getName() + "</b> "
                     + "<span style='color:" + subColor + ";font-size:11px;'>[" + item.getCategory() + "]</span><br>"
                     + "AED " + String.format("%.2f", item.getBasePrice())
-                    + " · " + item.getPrepSeconds() + "s · " + stockHtml
+                    + " · ~" + item.getPrepMinutes() + " min · " + stockHtml
                     + "<br><span style='color:" + subColor + ";font-size:11px;'>" + item.getPrepNote() + "</span></html>");
             label.setFont(BODY_FONT);
             label.setOpaque(true);
@@ -227,9 +228,13 @@ public class CanteenRushFrame extends JFrame implements OrderListener {
 
     private JPanel buildBoardPanel() {
         JPanel panel = buildColumn("Live Kitchen Board");
-        panel.add(buildBoardSection("Placed (FIFO Queue)", new Color(0xFFEBC2), placedModel));
-        panel.add(buildBoardSection("Preparing (3 Cook Threads)", new Color(0xD6E8FF), preparingModel));
-        panel.add(buildBoardSection("Ready for Pickup", new Color(0xCFF2D8), readyModel));
+        panel.add(buildBoardSection("Placed (FIFO Queue)", new Color(0xFFEBC2), new JList<>(placedModel)));
+        panel.add(buildBoardSection("Preparing (3 Cook Threads)", new Color(0xD6E8FF), preparingList));
+        JButton readyBtn = styledButton("Mark selected order ready", new Color(0x146C43));
+        readyBtn.addActionListener(e -> handleMarkReady());
+        panel.add(readyBtn);
+        panel.add(Box.createVerticalStrut(8));
+        panel.add(buildBoardSection("Ready for Pickup", new Color(0xCFF2D8), new JList<>(readyModel)));
 
         JLabel historyHeader = new JLabel("Order History (Persisted to CSV)");
         historyHeader.setFont(BOLD_FONT.deriveFont(14f));
@@ -247,7 +252,7 @@ public class CanteenRushFrame extends JFrame implements OrderListener {
         return panel;
     }
 
-    private JPanel buildBoardSection(String title, Color tint, DefaultListModel<String> model) {
+    private JPanel buildBoardSection(String title, Color tint, JList<String> list) {
         JPanel section = new JPanel(new BorderLayout());
         section.setOpaque(false);
         section.setAlignmentX(LEFT_ALIGNMENT);
@@ -263,7 +268,6 @@ public class CanteenRushFrame extends JFrame implements OrderListener {
                 new EmptyBorder(4, 8, 4, 8)));
         section.add(header, BorderLayout.NORTH);
 
-        JList<String> list = new JList<>(model);
         list.setFont(BODY_FONT.deriveFont(14f));
         list.setCellRenderer((l, val, i, sel, focus) -> {
             JLabel cell = new JLabel(val);
@@ -373,6 +377,23 @@ public class CanteenRushFrame extends JFrame implements OrderListener {
         }
     }
 
+    /** Staff confirms the selected cooking order is ready; customers then see it as ready for pickup. */
+    private void handleMarkReady() {
+        String selected = preparingList.getSelectedValue();
+        if (selected == null) {
+            showError("No order selected", "Select an order in the Preparing list first.");
+            return;
+        }
+        try {
+            int orderId = Integer.parseInt(selected.substring(1, selected.indexOf(' ')));
+            kitchen.markReady(orderId);
+        } catch (InvalidOrderException ex) {
+            showError("Can't mark ready", ex.getMessage());
+        } catch (RuntimeException ex) {
+            showError("Can't mark ready", "Could not read the selected order number.");
+        }
+    }
+
     // ---------- Observer Callback & UI Refresh ----------
 
     @Override
@@ -398,7 +419,8 @@ public class CanteenRushFrame extends JFrame implements OrderListener {
         for (Order o : kitchen.getSessionOrders()) {
             switch (o.getStatus()) {
                 case PLACED -> placedModel.addElement("#" + o.getId() + " " + o.getCustomerName());
-                case PREPARING -> preparingModel.addElement("#" + o.getId() + " " + o.getCustomerName() + " — " + o.getAssignedCook());
+                case PREPARING -> preparingModel.addElement("#" + o.getId() + " " + o.getCustomerName() + " — " + o.getAssignedCook()
+                        + (o.isAwaitingStaff() ? " (cooked, mark ready)" : ""));
                 case READY -> readyModel.addElement("#" + o.getId() + " " + o.getCustomerName());
             }
         }

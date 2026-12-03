@@ -39,7 +39,7 @@ import java.util.regex.Pattern;
 public class KitchenManager {
     private static final int COOK_COUNT = 3;
     /** Ready orders nobody marks as collected are cleared from the pickup list after this long. */
-    public static final int AUTO_COLLECT_SECONDS = 120;
+    public static final int AUTO_COLLECT_SECONDS = 15 * 60;
     public static final int MAX_NAME_LENGTH = 30;
     private static final Pattern NAME_PATTERN = Pattern.compile("[\\p{L} .'-]+");
 
@@ -61,20 +61,34 @@ public class KitchenManager {
     private double totalSales = 0.0;
 
     public KitchenManager(FileStorageManager storage) {
+        this(storage, null);
+    }
+
+    /**
+     * Creates a kitchen with a custom menu (for example short prep times in automated tests).
+     * Passing null uses the default canteen menu.
+     */
+    public KitchenManager(FileStorageManager storage, List<MenuItem> customMenu) {
         this.storage = storage;
-        initDefaultMenu();
+        if (customMenu == null) {
+            initDefaultMenu();
+        } else {
+            menu.addAll(customMenu);
+            Collections.sort(menu);
+        }
         loadPersistedState();
         startCooks();
         housekeeper.scheduleAtFixedRate(this::autoCollectStaleOrders, 5, 5, TimeUnit.SECONDS);
     }
 
     private void initDefaultMenu() {
-        menu.add(new FoodItem("F1", "Chicken Burger", 18.00, 6, 20, false));
-        menu.add(new FoodItem("F2", "Veg Burger", 15.00, 5, 20, true));
-        menu.add(new FoodItem("F3", "Paneer Wrap", 16.00, 4, 18, true));
-        menu.add(new BeverageItem("B1", "Iced Tea", 8.00, 2, 50, true));
-        menu.add(new BeverageItem("B2", "Mango Smoothie", 12.00, 3, 25, true));
-        menu.add(new DessertItem("D1", "Chocolate Brownie", 10.00, 3, 15, true));
+        // Prep times are in seconds: realistic kitchen times used for the wait estimates.
+        menu.add(new FoodItem("F1", "Chicken Burger", 18.00, 8 * 60, 20, false));
+        menu.add(new FoodItem("F2", "Veg Burger", 15.00, 7 * 60, 20, true));
+        menu.add(new FoodItem("F3", "Paneer Wrap", 16.00, 6 * 60, 18, true));
+        menu.add(new BeverageItem("B1", "Iced Tea", 8.00, 2 * 60, 50, true));
+        menu.add(new BeverageItem("B2", "Mango Smoothie", 12.00, 3 * 60, 25, true));
+        menu.add(new DessertItem("D1", "Chocolate Brownie", 10.00, 3 * 60, 15, true));
         // Uses MenuItem.compareTo(MenuItem) via Comparable interface
         Collections.sort(menu);
     }
@@ -360,6 +374,38 @@ public class KitchenManager {
     }
 
     /**
+     * Staff confirms an order that is being cooked is ready. Only now does the customer see
+     * "Collect your order". If the cook's timer is still running the cook is freed straight away.
+     */
+    public void markReady(int orderId) throws InvalidOrderException {
+        Order order = findOrder(orderId);
+        if (order == null) {
+            throw new InvalidOrderException("Order #" + orderId + " was not found.");
+        }
+        synchronized (order) {
+            OrderStatus st = order.getStatus();
+            if (st == OrderStatus.PLACED) {
+                throw new InvalidOrderException("Order #" + orderId + " is still waiting for a cook.");
+            }
+            if (st != OrderStatus.PREPARING) {
+                throw new InvalidOrderException("Order #" + orderId + " is not being cooked.");
+            }
+            order.setStatus(OrderStatus.READY);
+            order.notifyAll(); // wakes the cook if it is still waiting out the prep time
+        }
+        synchronized (inventoryLock) {
+            totalSales += order.getTotal();
+        }
+        historyLines.add(0, order.formatHistoryLine());
+        try {
+            storage.appendOrderHistory(order);
+        } catch (IOException ex) {
+            System.err.println("Warning: could not append order history: " + ex.getMessage());
+        }
+        notifyListeners();
+    }
+
+    /**
      * Marks a ready order as handed over, removing it from the pickup list.
      */
     public void markCollected(int orderId) throws InvalidOrderException {
@@ -406,9 +452,42 @@ public class KitchenManager {
         return placedQueue.size();
     }
 
+    /** Number of orders in the queue ahead of a waiting order (0 if it is not waiting). */
+    public int getOrdersAhead(Order order) {
+        return Math.max(0, getQueuePosition(order) - 1);
+    }
+
+    /**
+     * Seconds until each cook is free: cooks still within an order's prep time are busy for the rest of it.
+     * A cook whose timer ran out has moved on, even if staff has not yet marked that order ready.
+     */
+    private int[] cookWorkloads() {
+        int[] cookFreeIn = new int[COOK_COUNT];
+        int busy = 0;
+        for (Order o : sessionOrders) {
+            if (o.getStatus() == OrderStatus.PREPARING && !o.isAwaitingStaff() && busy < COOK_COUNT) {
+                cookFreeIn[busy++] = o.getRemainingPrepSeconds();
+            }
+        }
+        return cookFreeIn;
+    }
+
+    /** Gives an order to the cook who is free soonest and returns when that cook will finish it. */
+    private static int assignToSoonestCook(int[] cookFreeIn, int prepSeconds) {
+        int cook = 0;
+        for (int i = 1; i < cookFreeIn.length; i++) {
+            if (cookFreeIn[i] < cookFreeIn[cook]) {
+                cook = i;
+            }
+        }
+        cookFreeIn[cook] += prepSeconds;
+        return cookFreeIn[cook];
+    }
+
     /**
      * Estimates how many seconds until an order is ready by replaying the FIFO queue
-     * against the cooks' current workload (each cook takes the next order when free).
+     * against the cooks' current workload: each order goes to the cook who is free first and
+     * takes as long as its slowest dish. Orders whose cooking time is over return 0.
      */
     public int estimateSecondsUntilReady(Order target) {
         OrderStatus status = target.getStatus();
@@ -418,27 +497,32 @@ public class KitchenManager {
         if (status != OrderStatus.PLACED) {
             return 0;
         }
-        int[] cookFreeIn = new int[COOK_COUNT];
-        int busy = 0;
-        for (Order o : sessionOrders) {
-            if (o.getStatus() == OrderStatus.PREPARING && busy < COOK_COUNT) {
-                cookFreeIn[busy++] = o.getRemainingPrepSeconds();
-            }
-        }
+        int[] cookFreeIn = cookWorkloads();
         for (Order queued : placedQueue) {
-            int cook = 0;
-            for (int i = 1; i < COOK_COUNT; i++) {
-                if (cookFreeIn[i] < cookFreeIn[cook]) {
-                    cook = i;
-                }
-            }
-            cookFreeIn[cook] += queued.getPrepSeconds();
+            int done = assignToSoonestCook(cookFreeIn, queued.getPrepSeconds());
             if (queued == target) {
-                return cookFreeIn[cook];
+                return done;
             }
         }
         // A cook took the order between the status check and the queue scan.
         return target.getPrepSeconds();
+    }
+
+    /**
+     * Estimates how long a new order with the given prep time would take if it were placed now,
+     * behind everything already queued.
+     */
+    public int estimateSecondsForNewOrder(int prepSeconds) {
+        int[] cookFreeIn = cookWorkloads();
+        for (Order queued : placedQueue) {
+            assignToSoonestCook(cookFreeIn, queued.getPrepSeconds());
+        }
+        return assignToSoonestCook(cookFreeIn, prepSeconds);
+    }
+
+    /** Rounds a number of seconds up to whole minutes (0 stays 0). */
+    public static int toMinutes(int seconds) {
+        return seconds <= 0 ? 0 : (seconds + 59) / 60;
     }
 
     /**
@@ -486,6 +570,8 @@ public class KitchenManager {
 
     /**
      * Inner class implementing Runnable for each concurrent kitchen cook thread.
+     * A cook takes the next order, cooks it for its prep time, then moves on to the next order.
+     * Staff decides when an order is actually ready for pickup (see markReady).
      */
     private class CookWorker implements Runnable {
         private final String cookName;
@@ -503,19 +589,24 @@ public class KitchenManager {
                     order.setStatus(OrderStatus.PREPARING);
                     notifyListeners();
 
-                    Thread.sleep(order.getPrepSeconds() * 1000L);
-
-                    order.setStatus(OrderStatus.READY);
-                    synchronized (inventoryLock) {
-                        totalSales += order.getTotal();
+                    // Cook for the dish's prep time, or less if staff marks the order ready early.
+                    long deadline = System.currentTimeMillis() + order.getPrepSeconds() * 1000L;
+                    boolean cookedOnTimer;
+                    synchronized (order) {
+                        long left;
+                        while (order.getStatus() == OrderStatus.PREPARING
+                                && (left = deadline - System.currentTimeMillis()) > 0) {
+                            order.wait(left);
+                        }
+                        cookedOnTimer = order.getStatus() == OrderStatus.PREPARING;
+                        if (cookedOnTimer) {
+                            // Food is done; it stays on the staff board until staff presses "Ready for pickup".
+                            order.markCooked();
+                        }
                     }
-                    historyLines.add(0, order.formatHistoryLine());
-                    try {
-                        storage.appendOrderHistory(order);
-                    } catch (IOException ex) {
-                        System.err.println("Warning: could not append order history: " + ex.getMessage());
+                    if (cookedOnTimer) {
+                        notifyListeners();
                     }
-                    notifyListeners();
                 }
             } catch (InterruptedException ignored) {
                 Thread.currentThread().interrupt();

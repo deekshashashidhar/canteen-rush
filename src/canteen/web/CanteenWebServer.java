@@ -107,19 +107,27 @@ public class CanteenWebServer {
 
         FileStorageManager storage = new FileStorageManager(dataDir);
         KitchenManager kitchen = new KitchenManager(storage);
-        CanteenWebServer app = new CanteenWebServer(kitchen, System.getenv("STAFF_PIN"));
-
-        HttpServer server = HttpServer.create(new InetSocketAddress("0.0.0.0", port), 0);
-        server.createContext("/", app::route);
-        server.setExecutor(Executors.newCachedThreadPool());
+        HttpServer server = startServer(port, kitchen, System.getenv("STAFF_PIN"));
 
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             server.stop(2);
             kitchen.shutdown();
         }));
 
-        server.start();
         System.out.println("Canteen Rush Pure-Java Web Server listening on port " + port);
+    }
+
+    /**
+     * Starts the web app on the given port (0 picks a free port) and returns the running server.
+     * Used by main() and by the automated tests.
+     */
+    public static HttpServer startServer(int port, KitchenManager kitchen, String staffPin) throws IOException {
+        CanteenWebServer app = new CanteenWebServer(kitchen, staffPin);
+        HttpServer server = HttpServer.create(new InetSocketAddress("0.0.0.0", port), 0);
+        server.createContext("/", app::route);
+        server.setExecutor(Executors.newCachedThreadPool());
+        server.start();
+        return server;
     }
 
     // ---------- Routing ----------
@@ -136,6 +144,7 @@ public class CanteenWebServer {
                     case "/order/place" -> handlePlaceOrder(ex);
                     case "/order/cancel" -> handleCancelOrder(ex);
                     case "/order/collect" -> handleCollectOrder(ex);
+                    case "/order/ready" -> handleMarkReady(ex);
                     case "/staff/login" -> handleStaffLogin(ex);
                     case "/staff/logout" -> handleStaffLogout(ex);
                     case "/staff/rush" -> handleRushHour(ex);
@@ -279,14 +288,17 @@ public class CanteenWebServer {
         return String.format("AED %.2f", v);
     }
 
+    /** Wait estimate in whole minutes, rounded up. */
     private static String formatWait(int seconds) {
-        if (seconds <= 0) {
-            return "any moment";
+        int minutes = KitchenManager.toMinutes(seconds);
+        if (minutes <= 0) {
+            return "any moment now";
         }
-        if (seconds < 60) {
-            return "about " + seconds + "s";
-        }
-        return "about " + (seconds / 60) + "m " + (seconds % 60) + "s";
+        return "about " + minutes + " min";
+    }
+
+    private static String plural(int n, String word) {
+        return n + " " + word + (n == 1 ? "" : "s");
     }
 
     /** Expands grouped cart rows into one decorated Orderable per unit. */
@@ -490,6 +502,25 @@ public class CanteenWebServer {
         redirect(ex, back);
     }
 
+    /**
+     * Staff presses "Ready for pickup" on an order that is being cooked. Only then does the
+     * customer's dashboard switch to "Collect your order".
+     */
+    private void handleMarkReady(HttpExchange ex) throws IOException {
+        SessionState session = getSession(ex);
+        Map<String, String> form = parseFormBody(ex);
+        int orderId = parseIntOr(form.get("orderId"), -1);
+        String back = form.getOrDefault("back", "/staff/board");
+        if (isStaff(session)) {
+            try {
+                kitchen.markReady(orderId);
+            } catch (InvalidOrderException ignored) {
+                // Already ready or not cooking any more (double click): the board shows the current state.
+            }
+        }
+        redirect(ex, back);
+    }
+
     private void handleReceiptDownload(HttpExchange ex) throws IOException {
         SessionState session = getSession(ex);
         int orderId = parseIntOr(parseQuery(ex.getRequestURI().getRawQuery()).get("id"), -1);
@@ -645,6 +676,11 @@ public class CanteenWebServer {
         }
         double discount = ComboDeal.discountFor(cartLines);
         double total = Math.max(0.0, subtotal - discount);
+        int slowestPrep = 0;
+        for (Orderable line : cartLines) {
+            slowestPrep = Math.max(slowestPrep, line.getPrepSeconds());
+        }
+        int queueLength = kitchen.getQueueLength();
 
         StringBuilder html = new StringBuilder(16384);
         html.append("<!DOCTYPE html><html lang='en'><head><meta charset='UTF-8'>")
@@ -663,6 +699,8 @@ public class CanteenWebServer {
             .append(".filters{font-size:13px;margin-bottom:8px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;}")
             .append(".filters a{padding:3px 9px;border-radius:12px;border:1px solid #c8cdd2;text-decoration:none;color:#2b2f32;}")
             .append(".filters a.on{background:#1b365d;color:#fff;border-color:#1b365d;}")
+            .append(".kitchen{font-size:12px;color:#495057;margin-bottom:8px;}")
+            .append(".sums div.eta{display:block;font-size:13px;background:#e8f1fc;border:1px solid #b6d4fe;color:#084298;border-radius:6px;padding:7px 9px;margin-top:8px;}")
             .append(".deal{font-size:12px;background:#fff8e1;border:1px solid #ffe08a;color:#7a5600;border-radius:6px;padding:6px 9px;margin-bottom:8px;}")
             .append(".cat{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:#6c757d;margin:10px 0 5px;}")
             .append(".menu-item{display:flex;justify-content:space-between;gap:10px;padding:9px 10px;border:1px solid #dee2e6;border-radius:6px;margin-bottom:7px;}")
@@ -704,6 +742,8 @@ public class CanteenWebServer {
             .append("<a href='/'").append(vegOnly ? "" : " class='on'").append(">All</a>")
             .append("<a href='/?diet=veg'").append(vegOnly ? " class='on'" : "").append(">Vegetarian only</a></div>")
             .append("<div class='deal'>").append(esc(ComboDeal.DESCRIPTION)).append("</div>")
+            .append("<div class='kitchen'>Kitchen right now: <b>").append(plural(queueLength, "order"))
+            .append("</b> in the queue, ").append(kitchen.getCookCount()).append(" cooks.</div>")
             .append("<form method='POST' action='/cart/add'>");
         String lastCategory = null;
         for (MenuItem m : kitchen.getMenu()) {
@@ -730,7 +770,7 @@ public class CanteenWebServer {
                 html.append("<span class='badge badge-low'>Only ").append(stock).append(" left</span>");
             }
             html.append("</div><div class='meta'>").append(money(m.getBasePrice()))
-                .append(" &middot; ready in ~").append(m.getPrepSeconds()).append("s</div>")
+                .append(" &middot; takes about ").append(m.getPrepMinutes()).append(" min</div>")
                 .append("<div class='note'>").append(esc(m.getPrepNote())).append("</div>");
             if (!out && m.allowsExtraCheese()) {
                 html.append("<label class='addon'><input type='checkbox' name='cheese_").append(id).append("'> Extra cheese (+AED 3.00)</label>");
@@ -777,7 +817,14 @@ public class CanteenWebServer {
                 .append("<div class='disc'><span>Combo discount (×").append(ComboDeal.countCombos(cartLines))
                 .append(")</span><span>−").append(money(discount)).append("</span></div>");
         }
-        html.append("<div class='total'><span>Total</span><span>").append(money(total)).append("</span></div></div>")
+        html.append("<div class='total'><span>Total</span><span>").append(money(total)).append("</span></div>");
+        if (!cartCopy.isEmpty()) {
+            html.append("<div class='eta'>If you order now: ready in <b>")
+                .append(formatWait(kitchen.estimateSecondsForNewOrder(slowestPrep))).append("</b>")
+                .append(queueLength > 0 ? " (" + plural(queueLength, "order") + " ahead of you)" : "")
+                .append(".</div>");
+        }
+        html.append("</div>")
             .append("<form method='POST' action='/order/place'>")
             .append("<label class='field' for='customerName'>Your name</label>")
             .append("<input type='text' id='customerName' name='customerName' placeholder='Student / staff name' required minlength='2' maxlength='")
@@ -838,6 +885,8 @@ public class CanteenWebServer {
             .append(".order{border:1px solid #dee2e6;border-radius:6px;padding:8px 10px;margin-bottom:7px;font-size:13px;}")
             .append(".order form{display:inline;margin:0;}")
             .append(".st{font-weight:700;}.st-PLACED{color:#8a5a00;}.st-PREPARING{color:#0b5ed7;}.st-READY{color:#146c43;}")
+            .append(".order.ready{border:2px solid #3b9454;background:#e3f6e8;}")
+            .append(".collect{font-size:16px;font-weight:800;color:#146c43;margin-top:4px;}")
             .append(".st-COLLECTED,.st-CANCELLED{color:#6c757d;}")
             .append(".row{display:flex;justify-content:space-between;align-items:center;gap:8px;}")
             .append("</style></head><body><h2>My orders</h2>");
@@ -853,31 +902,36 @@ public class CanteenWebServer {
             }
             shown++;
             OrderStatus st = o.getStatus();
-            html.append("<div class='order'><div class='row'><div><b>#").append(o.getId()).append("</b> &middot; ")
+            boolean awaitingStaff = o.isAwaitingStaff();
+            html.append("<div class='order").append(st == OrderStatus.READY ? " ready" : "").append("'><div class='row'><div><b>#")
+                .append(o.getId()).append("</b> &middot; ")
                 .append(money(o.getTotal())).append("</div><span class='st st-").append(st.name()).append("'>");
             switch (st) {
                 case PLACED -> html.append("In queue");
-                case PREPARING -> html.append("Cooking");
-                case READY -> html.append("Ready for pickup!");
+                case PREPARING -> html.append(awaitingStaff ? "Almost ready" : "Cooking");
+                case READY -> html.append("Ready");
                 case COLLECTED -> html.append("Collected");
                 case CANCELLED -> html.append("Cancelled");
             }
             html.append("</span></div>");
             if (st == OrderStatus.PLACED) {
-                int pos = kitchen.getQueuePosition(o);
+                int ahead = kitchen.getOrdersAhead(o);
                 html.append("<div class='muted'>")
-                    .append(pos > 0 ? "Position " + pos + " in queue &middot; " : "")
-                    .append("ready in ").append(formatWait(kitchen.estimateSecondsUntilReady(o)))
+                    .append(ahead > 0 ? plural(ahead, "order") + " ahead of you" : "Next in line")
+                    .append(" &middot; ready in ").append(formatWait(kitchen.estimateSecondsUntilReady(o)))
                     .append("</div><form method='POST' action='/order/cancel'>")
                     .append("<input type='hidden' name='orderId' value='").append(o.getId()).append("'>")
                     .append("<input type='hidden' name='back' value='/my-orders'>")
                     .append("<button class='btn btn-danger btn-sm' style='margin-top:6px;'>Cancel order</button></form>");
             } else if (st == OrderStatus.PREPARING) {
-                html.append("<div class='muted'>").append(esc(o.getAssignedCook())).append(" &middot; ready in ")
-                    .append(formatWait(o.getRemainingPrepSeconds())).append("</div>")
-                    .append("<div class='bar'><span style='width:").append(o.getProgressPercent()).append("%'></span></div>");
+                html.append("<div class='muted'>")
+                    .append(awaitingStaff
+                            ? "Being packed. We'll tell you here when it's ready to collect."
+                            : "Being cooked &middot; ready in " + formatWait(o.getRemainingPrepSeconds()))
+                    .append("</div>");
             } else if (st == OrderStatus.READY) {
-                html.append("<div class='muted'>Show order number #").append(o.getId()).append(" at the counter.</div>")
+                html.append("<div class='collect'>Collect your order!</div>")
+                    .append("<div class='muted'>Show order number #").append(o.getId()).append(" at the counter.</div>")
                     .append("<form method='POST' action='/order/collect'>")
                     .append("<input type='hidden' name='orderId' value='").append(o.getId()).append("'>")
                     .append("<input type='hidden' name='back' value='/my-orders'>")
@@ -886,14 +940,14 @@ public class CanteenWebServer {
             html.append(" <a class='muted' href='/receipt?id=").append(o.getId()).append("' target='_top'>Receipt</a></div>");
         }
         if (shown == 0) {
-            html.append("<div class='muted'>Orders you place from this browser show up here with live status and estimated wait.</div>");
+            html.append("<div class='muted'>Orders you place from this browser show up here with your place in the queue and how many minutes until they're ready.</div>");
         }
         html.append("</body></html>");
         sendHtml(ex, 200, html.toString());
     }
 
     /**
-     * Public pickup board: order numbers and first names only, with cooking progress.
+     * Public pickup board: order numbers and first names only, with estimated minutes.
      */
     private void handlePublicBoard(HttpExchange ex) throws IOException {
         List<Order> preparing = new ArrayList<>();
@@ -923,7 +977,7 @@ public class CanteenWebServer {
             .append("</style></head><body>")
             .append("<h2>Pickup board <span class='live'>Live</span></h2>")
             .append("<div class='muted' style='margin-bottom:8px;'>").append(kitchen.getQueueLength())
-            .append(" order(s) waiting for a cook</div>");
+            .append(" order(s) waiting in the queue</div>");
 
         html.append("<div class='sec'><div class='sec-h h-ready'>Ready for pickup (").append(ready.size())
             .append(")</div><div class='sec-b'>");
@@ -945,8 +999,9 @@ public class CanteenWebServer {
         } else {
             for (Order o : preparing) {
                 html.append("<div class='card'>#").append(o.getId()).append(" ").append(esc(o.getDisplayName()))
-                    .append(" <span class='muted'>&middot; ").append(o.getRemainingPrepSeconds()).append("s left</span>")
-                    .append("<div class='bar'><span style='width:").append(o.getProgressPercent()).append("%'></span></div></div>");
+                    .append(" <span class='muted'>&middot; ")
+                    .append(o.isAwaitingStaff() ? "almost ready" : "ready in " + formatWait(o.getRemainingPrepSeconds()))
+                    .append("</span></div>");
             }
         }
         html.append("</div></div></body></html>");
@@ -1020,7 +1075,7 @@ public class CanteenWebServer {
             .append("<div class='tile'><div class='v'>").append(completed).append("</div><div class='l'>Completed orders (all time)</div></div>")
             .append("<div class='tile'><div class='v'>").append(money(kitchen.getTotalSales())).append("</div><div class='l'>Total sales (all time)</div></div>")
             .append("<div class='tile'><div class='v'>").append(kitchen.getQueueLength()).append("</div><div class='l'>Orders waiting for a cook</div></div>")
-            .append("<div class='tile'><div class='v'>").append(String.format("%.0fs", kitchen.getAverageWaitSeconds()))
+            .append("<div class='tile'><div class='v'>").append(formatAverage(kitchen.getAverageWaitSeconds()))
             .append("</div><div class='l'>Average wait since restart</div></div></div>");
 
         html.append("<div class='grid'><div>");
@@ -1102,6 +1157,8 @@ public class CanteenWebServer {
             .append(".sec-b{max-height:150px;overflow-y:auto;padding:5px 7px;font-size:13px;}")
             .append(".card{padding:5px 8px;border:1px solid #dee2e6;border-radius:4px;margin-bottom:4px;display:flex;justify-content:space-between;gap:8px;align-items:center;}")
             .append(".card form{margin:0;}")
+            .append(".card.done{border:2px solid #3b9454;background:#f1fbf3;}")
+            .append(".flag{font-size:11px;font-weight:700;color:#146c43;}")
             .append(".hist{border:1px solid #c8cdd2;border-radius:6px;padding:7px;height:150px;overflow-y:auto;font-family:Consolas,monospace;font-size:11.5px;background:#fcfdff;white-space:pre;}")
             .append("</style></head><body><h2>Kitchen board <span class='muted'>(auto-refresh 2s)</span></h2>");
 
@@ -1123,11 +1180,16 @@ public class CanteenWebServer {
             html.append("<div class='muted'>None</div>");
         }
         for (Order o : preparing) {
-            html.append("<div class='card' style='display:block;'><b>#").append(o.getId()).append("</b> ").append(esc(o.getCustomerName()))
+            boolean done = o.isAwaitingStaff();
+            html.append("<div class='card").append(done ? " done" : "").append("'><div><b>#").append(o.getId()).append("</b> ")
+                .append(esc(o.getCustomerName()))
                 .append(" <span class='muted'>&middot; ").append(esc(o.getAssignedCook())).append(" &middot; ")
-                .append(o.getRemainingPrepSeconds()).append("s left</span>")
-                .append("<div class='muted'>").append(esc(itemSummary(o))).append("</div>")
-                .append("<div class='bar'><span style='width:").append(o.getProgressPercent()).append("%'></span></div></div>");
+                .append(done ? "</span><span class='flag'>Cooking time is up: press Ready when it's packed</span>"
+                        : "about " + Math.max(1, KitchenManager.toMinutes(o.getRemainingPrepSeconds())) + " min left</span>")
+                .append("<div class='muted'>").append(esc(itemSummary(o))).append("</div></div>")
+                .append("<form method='POST' action='/order/ready'><input type='hidden' name='orderId' value='")
+                .append(o.getId()).append("'><input type='hidden' name='back' value='/staff/board'>")
+                .append("<button class='btn btn-primary btn-sm'>Ready for pickup</button></form></div>");
         }
         html.append("</div></div>");
 
@@ -1158,6 +1220,13 @@ public class CanteenWebServer {
         }
         html.append("</div></body></html>");
         sendHtml(ex, 200, html.toString());
+    }
+
+    private static String formatAverage(double seconds) {
+        if (seconds <= 0) {
+            return "–";
+        }
+        return seconds < 60 ? String.format("%.0f s", seconds) : String.format("%.1f min", seconds / 60.0);
     }
 
     private static String itemSummary(Order o) {

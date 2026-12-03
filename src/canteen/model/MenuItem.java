@@ -44,6 +44,11 @@ public abstract class MenuItem implements Preparable, Comparable<MenuItem> {
         return prepSeconds;
     }
 
+    /** Prep time rounded up to whole minutes, for display. */
+    public int getPrepMinutes() {
+        return (prepSeconds + 59) / 60;
+    }
+
     public int getDefaultStock() {
         return defaultStock;
     }

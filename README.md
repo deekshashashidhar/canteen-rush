@@ -25,7 +25,9 @@ A modular, multithreaded campus canteen order and kitchen simulator built **100%
 
 - **Categorized & Sorted Menu:** Concrete subclasses (`FoodItem`, `BeverageItem`, `DessertItem`) extend abstract `MenuItem` and implement `Preparable` and `Comparable<MenuItem>`, sorted automatically by category with live stock counts and prep-station notes.
 - **Dynamic Add-On Customization (Decorator Pattern):** Wrap menu items at runtime with `ExtraCheeseDecorator` (+AED 3.00, food only) and/or `LargeSizeDecorator` (+AED 4.00, drinks only). Each `MenuItem` subclass declares which add-ons apply, so nonsense combinations such as cheese on iced tea are rejected.
-- **Multithreaded Kitchen Simulation:** Three concurrent daemon cook threads (`Cook 1`, `Cook 2`, `Cook 3`) pull orders FIFO from a shared `LinkedBlockingQueue<Order>`, moving each order through `PLACED -> PREPARING -> READY -> COLLECTED` (or `PLACED -> CANCELLED`) based on the longest item preparation time. Ready orders nobody collects are cleared after 2 minutes by a scheduled housekeeping thread.
+- **Multithreaded Kitchen Simulation:** Three concurrent daemon cook threads (`Cook 1`, `Cook 2`, `Cook 3`) pull orders FIFO from a shared `LinkedBlockingQueue<Order>` and cook each one for its slowest dish's prep time (realistic minutes, e.g. 8 min for a burger, 2 min for iced tea). Orders move through `PLACED -> PREPARING -> READY -> COLLECTED` (or `PLACED -> CANCELLED`).
+- **Staff-confirmed pickup:** an order only becomes `READY` when staff press **Ready for pickup** on the kitchen board (or *Mark selected order ready* in the desktop app). When the cooking time runs out the cook moves on and the order is flagged for staff; the customer sees "Almost ready" until staff confirm, then "Collect your order!". Pressing Ready early frees the cook straight away. Ready orders nobody collects are cleared after 15 minutes by a scheduled housekeeping thread.
+- **Wait prediction in minutes:** the estimate replays the FIFO queue against the three cooks (each order goes to the cook who is free first and takes as long as its slowest dish), so it depends on how many orders are ahead and what was ordered. Customers see it before ordering ("If you order now: ready in about N min") and afterwards with the number of orders ahead of them.
 - **Combo Deal & Payment Choice:** Every Food + Beverage pair in an order earns AED 3.00 off (`ComboDeal`), and customers pick how they will pay at pickup (`PaymentMethod`: cash, card or campus wallet). Both appear on the receipt.
 - **Rush Hour & Restock Controls:** Trigger a 10-order randomized burst to stress-test synchronization and concurrency, or reset all menu inventory to default levels in one click.
 - **Custom Checked Exception Handling:** Domain exceptions (`CanteenException`, `InvalidOrderException`, `OutOfStockException`) enforce input preconditions and protect the `stock >= 0` class invariant atomically.
@@ -37,9 +39,9 @@ A modular, multithreaded campus canteen order and kitchen simulator built **100%
   - **Desktop GUI (`canteen.ui.CanteenRushApp`):** 3-column Java Swing interface with live Observer updates and receipt popups.
   - **Live Web App (`canteen.web.CanteenWebServer`):** Built strictly with JDK's `com.sun.net.httpserver.HttpServer`, HTML forms, and auto-refreshing pure-HTML iframes (zero JavaScript):
     - **Customer page (`/`):** order several items at once with a quantity per item, per-item add-ons, veg / non-veg tags and a vegetarian filter, low-stock and sold-out labels, a cart with − / + / Remove per row, combo discount, name validation and payment choice.
-    - **My orders (`/my-orders`):** each browser sees its own orders with queue position, estimated wait (replays the FIFO queue against the cooks' workload), cooking progress, *Cancel* while still queued (stock is returned), *I've collected it*, and a receipt download.
-    - **Pickup board (`/board`):** order numbers and first names only, with cooking progress.
-    - **Staff page (`/staff`):** restock, rush-hour simulation, stock table, best sellers, average wait, order history CSV download, and a full kitchen board with *Mark collected*. Set the `STAFF_PIN` environment variable to require a PIN; without it the page runs in open demo mode.
+    - **My orders (`/my-orders`):** each browser sees its own orders with how many orders are ahead, the estimated wait in minutes, *Cancel* while still queued (stock is returned), "Collect your order!" once staff mark it ready, *I've collected it*, and a receipt download.
+    - **Pickup board (`/board`):** order numbers and first names only, with minutes left.
+    - **Staff page (`/staff`):** restock, rush-hour simulation, stock table, best sellers, average wait, order history CSV download, and a full kitchen board with *Ready for pickup* and *Mark collected*. Set the `STAFF_PIN` environment variable to require a PIN; without it the page runs in open demo mode.
 
 ---
 
@@ -96,6 +98,8 @@ canteen-rush/
     │   └── CanteenRushApp.java          # Desktop Swing entry point
     └── web/
         └── CanteenWebServer.java        # 100% Pure Java HTTP server (Vercel web app)
+test/canteen/
+    └── CanteenRushTests.java            # 40 automated tests (model, kitchen threads, web app), no external JARs
 ```
 
 ---
@@ -137,6 +141,25 @@ PORT=8080 java -cp out canteen.web.CanteenWebServer
 ```
 
 To protect the staff page (`/staff`), also set `STAFF_PIN` (for example `$env:STAFF_PIN = "4321"` in PowerShell or `STAFF_PIN=4321` on macOS / Linux). On Vercel, add it as an environment variable in the project settings.
+
+### 3. Automated Tests
+
+The tests use plain Java (no JUnit), so they need nothing beyond the JDK. They cover prices, combos, stock safety under 30 concurrent customers, the cook threads, the staff *Ready* step, the minute estimates, persistence across restarts, and the web app end to end (sessions, staff PIN, receipts, redirects, input validation).
+
+**Windows PowerShell:**
+```powershell
+$files = Get-ChildItem -Recurse -Filter *.java src, test | ForEach-Object { $_.FullName }
+javac -encoding UTF-8 -d out $files
+java -cp out canteen.CanteenRushTests
+```
+
+**macOS / Linux:**
+```bash
+javac -encoding UTF-8 -d out $(find src test -name "*.java")
+java -cp out canteen.CanteenRushTests
+```
+
+The run takes under 10 seconds and exits with status 1 if any test fails. The Vercel container only compiles `src/`, so tests are not shipped.
 
 ---
 

@@ -22,6 +22,8 @@ public class Order {
     private volatile String assignedCook;
     private volatile long prepStartedAtMillis;
     private volatile long readyAtMillis;
+    /** When the cook's estimated cooking time ran out; the order then waits for staff to mark it ready. */
+    private volatile long cookedAtMillis;
 
     public Order(int id, String customerName, List<Orderable> items) {
         this(id, customerName, items, PaymentMethod.CASH);
@@ -80,6 +82,18 @@ public class Order {
         return readyAtMillis;
     }
 
+    /** Called by the cook when the dish's prep time has run out; staff still has to confirm it is ready. */
+    public void markCooked() {
+        if (status == OrderStatus.PREPARING && cookedAtMillis == 0) {
+            cookedAtMillis = System.currentTimeMillis();
+        }
+    }
+
+    /** True once the cooking time is over but staff has not yet marked the order ready for pickup. */
+    public boolean isAwaitingStaff() {
+        return status == OrderStatus.PREPARING && cookedAtMillis > 0;
+    }
+
     /** First word of the customer's name, used on public boards to avoid showing full names. */
     public String getDisplayName() {
         String trimmed = customerName.trim();
@@ -89,7 +103,7 @@ public class Order {
 
     /** Whole seconds of cooking left for an order that is being prepared (0 otherwise). */
     public int getRemainingPrepSeconds() {
-        if (status != OrderStatus.PREPARING || prepStartedAtMillis == 0) {
+        if (status != OrderStatus.PREPARING || prepStartedAtMillis == 0 || cookedAtMillis > 0) {
             return 0;
         }
         long elapsed = System.currentTimeMillis() - prepStartedAtMillis;
