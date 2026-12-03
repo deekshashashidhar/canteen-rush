@@ -1,12 +1,12 @@
 # Canteen Rush
 
-**A campus canteen ordering system with a simulated kitchen, written entirely in Java.**
+**A campus canteen ordering system with a simulated kitchen, built in Java.**
 
 Students order food from a web page and see how many minutes their order will take. Three cook threads work through the queue, and canteen staff confirm each order when it is packed, which tells the student to come and collect it.
 
 **Live demo:** https://canteen-rush-nine.vercel.app &nbsp;·&nbsp; **Team repository:** [Rifvik/canteen-rush](https://github.com/Rifvik/canteen-rush)
 
-- 100% Java (JDK 21): no JavaScript, no frameworks, no external JARs
+- Built with Java 21 and the JDK's own libraries, no frameworks or external JARs
 - Two front ends on one kitchen: a **web app** (JDK `HttpServer`) and a **Swing desktop app**
 - Object-oriented programming course project, BITS Pilani Dubai Campus
 
